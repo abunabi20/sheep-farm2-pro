@@ -84,6 +84,14 @@ const EMPTY_FORM = {
   tagColor: '', tagNo: '', barn: '', motherNumber: ''
 };
 
+const freshBirthForm = () => {
+  const d = new Date();
+  return {
+    date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+    count: 1, notes: '', registerLambs: true, lambs: [], deadCount: 0, weanDays: ''
+  };
+};
+
 // ============================================================
 // ===== FarmHub Pro v2 : الأدوات المشتركة والتصميم الجديد =====
 // ============================================================
@@ -359,15 +367,105 @@ const Empty = ({ text }) => (
   <div style={{ ...cardStyle, padding: '30px', textAlign: 'center', color: T.muted, fontSize: '13px' }}>{text}</div>
 );
 
-// شارة الوسم (دائرة بلون الوسم ورقمه)
+// ===== بطاقة الوسم المعلّق (نفس شكل الرقم الحقيقي بثقب وحلقة) =====
+const EAR_TAG_PATH = 'M22 34 L30.4 34 A22 22 0 1 1 69.6 34 L78 34 A16 16 0 0 1 94 50 L94 110 A16 16 0 0 1 78 126 L22 126 A16 16 0 0 1 6 110 L6 50 A16 16 0 0 1 22 34 Z M58 24 A8 8 0 1 0 42 24 A8 8 0 1 0 58 24 Z';
+
+const EarTag = ({ color, no, width, mark, ghost, faded, selected }) => {
+  const w = width || 64;
+  const h = Math.round(w * 1.3);
+  const hex = faded ? '#e3e8e5' : (color ? color.hex : '#d5ddd9');
+  const light = hexLight(hex);
+  const txt = no === '' || no == null ? '؟' : String(no);
+  const fs = txt.length <= 2 ? 46 : txt.length === 3 ? 38 : 30;
+  const ink = ghost || faded ? '#8a9a92' : (light ? 'rgba(25,35,30,0.8)' : 'rgba(255,255,255,0.94)');
+  const edge = ghost ? '#aebcb4' : 'rgba(0,0,0,0.28)';
+  return (
+    <svg width={w} height={h} viewBox="0 0 100 130" role="img" aria-label={`${color ? color.name : 'وسم'} ${txt}`} style={{ display: 'block', flexShrink: 0, filter: selected ? 'drop-shadow(0 0 3px #1d4a3d) drop-shadow(0 0 1px #1d4a3d)' : ghost ? 'none' : 'drop-shadow(0 1px 2px rgba(0,0,0,0.28))' }}>
+      <path d={EAR_TAG_PATH} fillRule="evenodd" fill={ghost ? 'rgba(255,255,255,0.7)' : hex} stroke={edge} strokeWidth="2.4" strokeDasharray={ghost ? '5 4' : undefined} />
+      {!ghost && !faded && <rect x="13" y="40" width="74" height="12" rx="6" fill="rgba(255,255,255,0.2)" />}
+      {!ghost && <circle cx="50" cy="24" r="7" fill="none" stroke="#8d9893" strokeWidth="2.8" />}
+      <text x="50" y="86" textAnchor="middle" fontSize={fs} fontWeight="900" fontFamily="Arial, Helvetica, sans-serif" fill="#ffffff" opacity={light && !ghost && !faded ? 0.45 : 0} transform="translate(0 1.4)">{txt}</text>
+      <text x="50" y="86" textAnchor="middle" fontSize={fs} fontWeight="900" fontFamily="Arial, Helvetica, sans-serif" fill={ink} textDecoration={faded ? 'line-through' : undefined}>{txt}</text>
+      {mark ? <text x="50" y="116" textAnchor="middle" fontSize="17" fontWeight="800" fontFamily="Arial, Helvetica, sans-serif" fill={ink} opacity="0.85">{mark}</text> : null}
+    </svg>
+  );
+};
+
+// شارة الوسم الصغيرة (تستخدم في القوائم)
 const TagChip = ({ color, no, size }) => {
   if (!color || (no === '' || no == null)) return null;
   const s = size || 30;
-  const light = hexLight(color.hex);
   return (
-    <span title={`${color.name} ${no}`} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: `${s}px`, height: `${s}px`, padding: '0 6px', borderRadius: '50%', background: color.hex, color: light ? '#222' : 'white', border: light ? '2px solid #b9c5be' : '2px solid rgba(0,0,0,0.15)', fontWeight: 800, fontSize: `${Math.round(s * 0.42)}px`, boxShadow: '0 1px 3px rgba(0,0,0,0.2)' }}>
-      {no}
+    <span title={`${color.name} ${no}`} style={{ display: 'inline-flex', verticalAlign: 'middle' }}>
+      <EarTag color={color} no={no} width={Math.round(s * 1.15)} />
     </span>
+  );
+};
+
+// خريطة الأرقام المستخدمة لكل لون
+const takenTagMap = (all) => {
+  const m = {};
+  (all || []).forEach(x => {
+    if (isActiveAnimal(x) && x.tagColor && x.tagNo !== undefined && x.tagNo !== '' && x.tagNo !== null) {
+      (m[x.tagColor] = m[x.tagColor] || {})[String(x.tagNo)] = x;
+    }
+  });
+  return m;
+};
+
+// أول الأرقام الشاغرة ضمن نطاق اللون
+const freeTagNumbers = (taken, color, extra, limit) => {
+  const out = [];
+  if (!color) return out;
+  const used = taken || {};
+  const skip = extra || [];
+  const to = parseInt(color.to, 10) || 0;
+  for (let i = parseInt(color.from, 10) || 1; i <= to && out.length < limit; i++) {
+    if (!used[String(i)] && skip.indexOf(String(i)) === -1) out.push(i);
+  }
+  return out;
+};
+
+// منتقي الوسم: معاينة حية + ألوان + رقم + أرقام مقترحة
+const TagPicker = ({ colors, colorId, no, onChange, all, selfId, reserved, mark, previewWidth }) => {
+  const color = findTagColor(colors, colorId);
+  const taken = (takenTagMap(all)[colorId]) || {};
+  const holder = color && no !== '' && no != null ? taken[String(no)] : null;
+  const clash = holder && holder.id !== selfId ? holder : null;
+  const resClash = color && no !== '' && (reserved || []).indexOf(String(no)) !== -1;
+  const free = freeTagNumbers(taken, color, reserved, 8);
+  return (
+    <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
+      <div style={{ textAlign: 'center' }}>
+        <EarTag color={color} no={no} width={previewWidth || 66} mark={mark} ghost={!color} />
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '8px' }}>
+          {(colors || []).map(c => (
+            <button type="button" key={c.id} onClick={() => onChange({ tagColor: c.id })} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '5px 10px', borderRadius: '18px', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold', border: colorId === c.id ? `2px solid ${T.primary}` : '2px solid #d6e2db', background: colorId === c.id ? T.soft : 'white', color: T.dark }}>
+              <span style={{ width: '16px', height: '16px', borderRadius: '50%', background: c.hex, border: '2px solid #9aa9a1' }} />{c.name}
+            </button>
+          ))}
+          <button type="button" onClick={() => onChange({ tagColor: '', tagNo: '' })} style={{ padding: '5px 10px', borderRadius: '18px', cursor: 'pointer', fontSize: '12px', border: colorId ? '2px solid #d6e2db' : `2px solid ${T.primary}`, background: colorId ? 'white' : T.soft, color: T.muted }}>بدون وسم</button>
+        </div>
+        {color && (
+          <div>
+            <input type="number" inputMode="numeric" min="1" placeholder={free.length ? `رقم الوسم (التالي ${free[0]})` : 'رقم الوسم'} value={no === undefined || no === null ? '' : no} onChange={e => onChange({ tagNo: e.target.value })} style={{ ...inputStyle, fontSize: '16px', fontWeight: 'bold', textAlign: 'center' }} />
+            {(clash || resClash) && <div style={{ color: T.red, fontSize: '12px', marginTop: '4px', fontWeight: 'bold' }}>⚠️ الرقم {no} ({color.name}) {clash ? `مستخدم لدى الحيوان #${clash.number}` : 'مكرر في هذه الولادة'}</div>}
+            {free.length > 0 && (
+              <div style={{ marginTop: '8px' }}>
+                <div style={{ fontSize: '11px', color: T.muted, marginBottom: '4px' }}>الأرقام المقترحة (شاغرة):</div>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  {free.map(n => (
+                    <button type="button" key={n} onClick={() => onChange({ tagNo: String(n) })} style={{ minWidth: '38px', padding: '5px 9px', borderRadius: '8px', cursor: 'pointer', fontWeight: 800, fontSize: '13px', border: String(no) === String(n) ? `2px solid ${T.dark}` : '1px solid #c7d6cd', background: String(no) === String(n) ? T.soft : 'white', color: T.dark }}>{n}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
   );
 };
 
@@ -643,6 +741,7 @@ const TagRegistryPage = ({ animals, settings, saveSettings, onSaveAnimal, onClos
   const [newColor, setNewColor] = useState({ name: '', hex: '#D9453B', species: '', from: 1, to: 100 });
 
   const all = useMemo(() => flattenAnimals(animals), [animals]);
+  const takenMap = useMemo(() => takenTagMap(all), [all]);
   const color = findTagColor(colors, colorId) || colors[0] || null;
 
   const holders = useMemo(() => {
@@ -758,21 +857,20 @@ const TagRegistryPage = ({ animals, settings, saveSettings, onSaveAnimal, onClos
               </div>
               <Bar value={usedCount} max={Math.max(total, 1)} color={color.hex === '#FFFFFF' ? '#9aa9a1' : color.hex} height={12} />
               <div style={{ ...cardStyle, padding: '14px', marginTop: '12px' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(46px, 1fr))', gap: '6px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(54px, 1fr))', gap: '8px 4px', justifyItems: 'center' }}>
                   {Array.from({ length: total }, (_, i) => (parseInt(color.from, 10) || 1) + i).map(n => {
                     const h = holders[String(n)];
                     const used = h && isActiveAnimal(h);
                     const gone = h && !isActiveAnimal(h);
-                    const light = hexLight(color.hex);
                     return (
-                      <button key={n} onClick={() => setPicked({ n, h })} style={{ height: '42px', borderRadius: '10px', cursor: 'pointer', fontWeight: 800, fontSize: '13px', border: picked && picked.n === n ? `3px solid ${T.dark}` : used ? '2px solid rgba(0,0,0,0.25)' : '2px dashed #b9c5be', background: used ? color.hex : gone ? '#eceff0' : 'white', color: used ? (light ? '#222' : 'white') : gone ? '#9aa4a0' : '#8a9a92', textDecoration: gone ? 'line-through' : 'none' }}>
-                        {n}
+                      <button key={n} onClick={() => setPicked({ n, h })} style={{ border: 'none', background: 'transparent', padding: '2px', cursor: 'pointer' }}>
+                        <EarTag color={color} no={n} width={44} ghost={!used && !gone} faded={!!gone} selected={!!picked && picked.n === n} mark={used ? (h.gender === 'male' ? '♂' : '♀') : ''} />
                       </button>
                     );
                   })}
                 </div>
                 <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', fontSize: '11px', color: T.muted, marginTop: '10px' }}>
-                  <span>■ ملون: مستخدم الآن</span><span>▢ منقط: شاغر</span><span>~ مشطوب: كان لحيوان خرج من القطيع (يمكن إعادة استخدامه)</span>
+                  <span>🏷️ ملوّن: مستخدم الآن</span><span>◌ منقّط: شاغر</span><span>▫ رمادي مشطوب: كان لحيوان خرج من القطيع (يمكن إعادة استخدامه)</span>
                 </div>
               </div>
               {picked && (
@@ -830,22 +928,34 @@ const TagRegistryPage = ({ animals, settings, saveSettings, onSaveAnimal, onClos
             {untagged.map(a => {
               const col = defaultTagColorFor(colors, a.type);
               const key = `${a.type}-${a.id}`;
-              let nextFree = '';
-              if (col) {
-                const taken = {};
-                all.forEach(x => { if (isActiveAnimal(x) && x.tagColor === col.id && x.tagNo !== undefined && x.tagNo !== '') taken[String(x.tagNo)] = true; });
-                for (let i = parseInt(col.from, 10) || 1; i <= (parseInt(col.to, 10) || 0); i++) { if (!taken[String(i)]) { nextFree = String(i); break; } }
-              }
+              const taken = col ? (takenMap[col.id] || {}) : {};
+              const free = freeTagNumbers(taken, col, [], 6);
+              const nextFree = free.length ? String(free[0]) : '';
+              const shown = draft[key] !== undefined && draft[key] !== '' ? draft[key] : nextFree;
               return (
-                <div key={key} style={{ ...cardStyle, padding: '12px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                    <b style={{ color: T.dark }}>#{a.number} · {typeLabel(a.type)}</b>
-                    <span style={{ fontSize: '12px', color: T.muted }}>{a.gender === 'male' ? '🐏 ذكر' : '🐑 أنثى'} · {ageText(ageParts(a.birthDate, todayStart()))}</span>
-                  </div>
-                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                    {col ? <TagChip color={col} no={draft[key] !== undefined ? (draft[key] || '؟') : (nextFree || '؟')} /> : <span style={{ fontSize: '12px', color: T.red }}>لا يوجد لون لهذا النوع</span>}
-                    <input type="number" min="1" placeholder={nextFree ? `التالي: ${nextFree}` : 'الرقم'} value={draft[key] !== undefined ? draft[key] : ''} onChange={e => setDraft(p => ({ ...p, [key]: e.target.value }))} style={{ ...inputStyle, flex: 1 }} />
-                    <button onClick={() => { assign(a, col, draft[key] !== undefined && draft[key] !== '' ? draft[key] : nextFree); setDraft(p => { const n = { ...p }; delete n[key]; return n; }); }} disabled={!col} style={btnStyle()}>حفظ</button>
+                <div key={key} style={{ ...cardStyle, padding: '12px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
+                  <EarTag color={col} no={shown || '؟'} width={58} ghost={!col} mark={a.gender === 'male' ? '♂' : '♀'} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ marginBottom: '6px' }}>
+                      <b style={{ color: T.dark }}>#{a.number} · {typeLabel(a.type)}</b>
+                      <div style={{ fontSize: '12px', color: T.muted }}>{a.gender === 'male' ? 'ذكر' : 'أنثى'} · {ageText(ageParts(a.birthDate, todayStart()))}</div>
+                    </div>
+                    {!col && <span style={{ fontSize: '12px', color: T.red }}>لا يوجد لون لهذا النوع</span>}
+                    {col && (
+                      <div>
+                        <div style={{ display: 'flex', gap: '8px' }}>
+                          <input type="number" inputMode="numeric" min="1" placeholder={nextFree ? `التالي: ${nextFree}` : 'الرقم'} value={draft[key] !== undefined ? draft[key] : ''} onChange={e => setDraft(p => ({ ...p, [key]: e.target.value }))} style={{ ...inputStyle, flex: 1, fontWeight: 'bold', textAlign: 'center' }} />
+                          <button onClick={() => { assign(a, col, shown); setDraft(p => { const n = { ...p }; delete n[key]; return n; }); }} style={btnStyle()}>حفظ</button>
+                        </div>
+                        {free.length > 0 && (
+                          <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginTop: '7px' }}>
+                            {free.map(n => (
+                              <button key={n} onClick={() => setDraft(p => ({ ...p, [key]: String(n) }))} style={{ padding: '3px 9px', borderRadius: '8px', cursor: 'pointer', fontWeight: 800, fontSize: '12px', border: String(shown) === String(n) ? `2px solid ${T.dark}` : '1px solid #c7d6cd', background: String(shown) === String(n) ? T.soft : 'white', color: T.dark }}>{n}</button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -1620,6 +1730,7 @@ const App = () => {
   const [editingId, setEditingId] = useState(null);
   // ✅ مصدر واحد للبيانات - Firebase فقط
   const [animals, setAnimals] = useState({});
+  const allAnimalsFlat = useMemo(() => flattenAnimals(animals), [animals]);
   const [firebaseReady, setFirebaseReady] = useState(false);
   const [showAddType, setShowAddType] = useState(false);
   const [newTypeName, setNewTypeName] = useState('');
@@ -1635,7 +1746,8 @@ const App = () => {
   const [numbersReportFilter, setNumbersReportFilter] = useState('all');
   const [showBirthModal, setShowBirthModal] = useState(false);
   const [birthAnimal, setBirthAnimal] = useState(null);
-  const [birthForm, setBirthForm] = useState({ date: new Date().toISOString().split('T')[0], count: 1, gender: 'mixed', notes: '' });
+  const [birthForm, setBirthForm] = useState(freshBirthForm);
+  const [birthResult, setBirthResult] = useState(null);
   const [showProductionReport, setShowProductionReport] = useState(false);
   const [productionTab, setProductionTab] = useState('records'); // records | stats
   const [productionReportType, setProductionReportType] = useState('all');
@@ -2241,47 +2353,65 @@ const App = () => {
 
   // ✅ حفظ سجل ولادة
   const handleSaveBirth = () => {
-    if (!birthForm.date || !birthForm.count) { alert('أدخل التاريخ وعدد المواليد'); return; }
+    const cnt = parseInt(birthForm.count, 10) || 0;
+    if (!birthForm.date || cnt < 1) { alert('أدخل التاريخ وعدد المواليد'); return; }
     const animal = animals[birthAnimal.type]?.[birthAnimal.id];
     if (!animal) return;
+    const reg = birthForm.registerLambs !== false;
+    const defCol = defaultTagColorFor(settings.tagColors, birthAnimal.type);
+    const lambList = Array.from({ length: cnt }, (_, i) => {
+      const l = (birthForm.lambs || [])[i] || {};
+      const colId = l.tagColor !== undefined ? l.tagColor : (defCol ? defCol.id : '');
+      const no = l.tagNo !== undefined && l.tagNo !== null ? String(l.tagNo).trim() : '';
+      return { gender: l.gender || 'female', tagColor: no && colId ? colId : '', tagNo: no && colId ? no : '' };
+    });
+    if (reg) {
+      const existing = flattenAnimals(animals).filter(isActiveAnimal);
+      const seen = {};
+      for (let i = 0; i < lambList.length; i++) {
+        const l = lambList[i];
+        if (!l.tagNo) continue;
+        const k = `${l.tagColor}_${l.tagNo}`;
+        const dup = existing.find(x => x.tagColor === l.tagColor && String(x.tagNo) === l.tagNo);
+        if (dup) { alert(`رقم الوسم ${l.tagNo} مستخدم لدى الحيوان #${dup.number}`); return; }
+        if (seen[k]) { alert(`رقم الوسم ${l.tagNo} مكرر بين المواليد`); return; }
+        seen[k] = true;
+      }
+    }
     const births = animal.births || {};
     const birthId = `birth_${Date.now()}`;
     const { registerLambs, lambs, ...birthData } = birthForm;
-    const cnt = parseInt(birthForm.count, 10) || 0;
-    const lambCol = defaultTagColorFor(settings.tagColors, birthAnimal.type);
-    if (registerLambs) {
-      const existing = flattenAnimals(animals).filter(isActiveAnimal);
-      const seen = {};
-      for (let i = 0; i < cnt; i++) {
-        const tn = ((lambs || [])[i] || {}).tagNo;
-        if (tn && lambCol) {
-          const dup = existing.find(x => x.tagColor === lambCol.id && String(x.tagNo) === String(tn)) || seen[String(tn)];
-          if (dup) { alert(`رقم الوسم ${tn} مستخدم مسبقاً`); return; }
-          seen[String(tn)] = true;
-        }
-      }
-    }
+    const males = lambList.filter(l => l.gender === 'male').length;
+    const groupGender = males === cnt ? 'male' : males === 0 ? 'female' : 'mixed';
+    const dead = parseInt(birthForm.deadCount, 10) || 0;
     const updatedAnimal = {
       ...animal,
-      births: { ...births, [birthId]: { ...birthData, count: cnt } },
+      births: { ...births, [birthId]: { ...birthData, count: cnt, gender: groupGender, deadCount: dead } },
       offspringCount: (parseInt(animal.offspringCount, 10) || 0) + cnt
     };
     saveAnimalToFirebase(user.id, birthAnimal.type, birthAnimal.id, updatedAnimal);
-    if (registerLambs) {
-      for (let i = 0; i < cnt; i++) {
-        const l = (lambs || [])[i] || {};
-        const g = l.gender || (birthForm.gender === 'male' ? 'male' : 'female');
-        const lambId = `${birthAnimal.type}-${Date.now()}-${i}`;
-        saveAnimalToFirebase(user.id, birthAnimal.type, lambId, {
-          ...EMPTY_FORM, number: `${animal.number}-${i + 1}`, gender: g, birthDate: birthForm.date, status: 'active',
-          tagColor: l.tagNo && lambCol ? lambCol.id : '', tagNo: l.tagNo ? String(l.tagNo) : '',
-          motherNumber: String(animal.number), motherId: birthAnimal.id, notes: birthForm.notes || ''
-        });
-      }
+    let weanDate = '';
+    const wd = parseInt(birthForm.weanDays, 10) || 0;
+    if (wd > 0) {
+      const d = new Date(pd(birthForm.date).getTime());
+      d.setDate(d.getDate() + wd);
+      weanDate = toISO(d);
     }
-    setShowBirthModal(false);
-    setBirthForm({ date: new Date().toISOString().split('T')[0], count: 1, gender: 'mixed', notes: '' });
-    alert('✓ تم تسجيل الولادة بنجاح!');
+    const stamp = Date.now();
+    if (reg) {
+      lambList.forEach((l, i) => {
+        saveAnimalToFirebase(user.id, birthAnimal.type, `${birthAnimal.type}-${stamp}-${i}`, {
+          ...EMPTY_FORM, number: `${animal.number}-${i + 1}`, gender: l.gender, birthDate: birthForm.date, status: 'active',
+          tagColor: l.tagColor, tagNo: l.tagNo, barn: animal.barn || '',
+          motherNumber: String(animal.number), motherId: birthAnimal.id, notes: birthForm.notes || '', weanDate
+        });
+      });
+    }
+    const info = udhiyahInfo({ birthDate: birthForm.date, type: birthAnimal.type }, eidDate, settings);
+    setBirthResult({
+      reg, dead, weanDate, info, count: cnt, motherNumber: animal.number, type: birthAnimal.type,
+      lambs: lambList.map((l, i) => ({ ...l, number: `${animal.number}-${i + 1}` }))
+    });
   };
 
   // ✅ حساب تقرير الإنتاج
@@ -3925,6 +4055,19 @@ const App = () => {
     setShowModal(true);
   };
 
+  const openBirth = (animal) => {
+    setBirthForm(freshBirthForm());
+    setBirthResult(null);
+    setBirthAnimal({ id: animal.id, type: selectedAnimalType, number: animal.number });
+    setShowBirthModal(true);
+  };
+
+  const closeBirth = () => {
+    setShowBirthModal(false);
+    setBirthResult(null);
+    setBirthForm(freshBirthForm());
+  };
+
   const updateLamb = (i, patch) => setBirthForm(p => {
     const arr = [...(p.lambs || [])];
     while (arr.length <= i) arr.push({});
@@ -4086,7 +4229,7 @@ const App = () => {
                           <button onClick={() => handleEditAnimal(animal.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '20px' }}>✏️</button>
                           <button onClick={() => handleDeleteAnimal(animal.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '20px' }}>🗑️</button>
                           {animal.gender === 'female' && (
-                            <button onClick={() => { setBirthAnimal({ id: animal.id, type: selectedAnimalType, number: animal.number }); setShowBirthModal(true); }} style={{ background: '#27ae60', border: 'none', cursor: 'pointer', fontSize: '14px', borderRadius: '6px', padding: '2px 6px', color: 'white', fontWeight: 'bold' }}>🐣+</button>
+                            <button onClick={() => openBirth(animal)} style={{ background: '#27ae60', border: 'none', cursor: 'pointer', fontSize: '14px', borderRadius: '6px', padding: '2px 6px', color: 'white', fontWeight: 'bold' }}>🐣+</button>
                           )}
                         </div>
                       </div>
@@ -4146,7 +4289,7 @@ const App = () => {
                             <button onClick={() => handleEditAnimal(animal.id)} style={{ marginRight: '5px', background: 'none', border: 'none', cursor: 'pointer', fontSize: '16px' }}>✏️</button>
                             <button onClick={() => handleDeleteAnimal(animal.id)} style={{ marginRight: '5px', background: 'none', border: 'none', cursor: 'pointer', fontSize: '16px' }}>🗑️</button>
                             {animal.gender === 'female' && (
-                              <button onClick={() => { setBirthAnimal({ id: animal.id, type: selectedAnimalType, number: animal.number }); setShowBirthModal(true); }} style={{ background: '#27ae60', border: 'none', cursor: 'pointer', fontSize: '11px', borderRadius: '5px', padding: '3px 6px', color: 'white', fontWeight: 'bold' }}>🐣+</button>
+                              <button onClick={() => openBirth(animal)} style={{ background: '#27ae60', border: 'none', cursor: 'pointer', fontSize: '11px', borderRadius: '5px', padding: '3px 6px', color: 'white', fontWeight: 'bold' }}>🐣+</button>
                             )}
                           </td>
                         </tr>
@@ -4219,26 +4362,15 @@ const App = () => {
                 </div>
               )}
               <div style={{ background: '#eef5f1', borderRadius: '10px', padding: '12px' }}>
-                <div style={{ fontWeight: 'bold', fontSize: '13px', marginBottom: '8px', color: T.dark }}>🏷️ الوسم المعلّق والحظيرة (اختياري)</div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
-                  <div>
-                    <label style={{ fontSize: '12px', display: 'block', marginBottom: '4px' }}>لون الوسم</label>
-                    <select value={animalForm.tagColor || ''} onChange={(e) => handleAnimalChange('tagColor', e.target.value)} style={{ padding: '8px', border: '1px solid #ddd', borderRadius: '6px', width: '100%' }}>
-                      <option value="">بدون</option>
-                      {settings.tagColors.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                    </select>
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '12px', display: 'block', marginBottom: '4px' }}>رقم الوسم</label>
-                    <input type="number" min="1" value={animalForm.tagNo || ''} onChange={(e) => handleAnimalChange('tagNo', e.target.value)} style={{ padding: '8px', border: '1px solid #ddd', borderRadius: '6px', width: '100%' }} />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '12px', display: 'block', marginBottom: '4px' }}>الحظيرة</label>
-                    <select value={animalForm.barn || ''} onChange={(e) => handleAnimalChange('barn', e.target.value)} style={{ padding: '8px', border: '1px solid #ddd', borderRadius: '6px', width: '100%' }}>
-                      <option value="">-</option>
-                      {settings.barns.map(b => <option key={b} value={b}>{b}</option>)}
-                    </select>
-                  </div>
+                <div style={{ fontWeight: 'bold', fontSize: '13px', marginBottom: '10px', color: T.dark }}>🏷️ الوسم المعلّق والحظيرة (اختياري)</div>
+                <TagPicker colors={settings.tagColors} colorId={animalForm.tagColor || ''} no={animalForm.tagNo || ''} all={allAnimalsFlat} selfId={editingId} mark={animalForm.gender === 'male' ? '♂' : '♀'}
+                  onChange={(patch) => setAnimalForm(p => ({ ...p, ...patch }))} />
+                <div style={{ marginTop: '12px' }}>
+                  <label style={{ fontSize: '12px', display: 'block', marginBottom: '4px' }}>الحظيرة</label>
+                  <select value={animalForm.barn || ''} onChange={(e) => handleAnimalChange('barn', e.target.value)} style={{ padding: '8px', border: '1px solid #ddd', borderRadius: '6px', width: '100%' }}>
+                    <option value="">-</option>
+                    {settings.barns.map(b => <option key={b} value={b}>{b}</option>)}
+                  </select>
                 </div>
                 <div style={{ marginTop: '10px' }}>
                   <label style={{ fontSize: '12px', display: 'block', marginBottom: '4px' }}>رقم الأم (إن وُجد)</label>
@@ -4405,60 +4537,132 @@ const App = () => {
         </div>
       )}
       {/* Modal تسجيل ولادة */}
-      {showBirthModal && birthAnimal && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1100, padding: '20px' }} onClick={() => setShowBirthModal(false)}>
-          <div style={{ background: 'white', borderRadius: '12px', maxWidth: '420px', width: '100%', overflow: 'hidden' }} onClick={e => e.stopPropagation()}>
-            <div style={{ background: 'linear-gradient(135deg, #27ae60, #1e8449)', padding: '18px 22px', color: 'white' }}>
-              <h2 style={{ margin: 0, fontSize: '17px' }}>🐣 تسجيل ولادة — رقم {birthAnimal.number}</h2>
-            </div>
-            <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div>
-                <label style={{ fontSize: '13px', fontWeight: 'bold', display: 'block', marginBottom: '5px' }}>📅 تاريخ الولادة *</label>
-                <input type="date" value={birthForm.date} onChange={e => setBirthForm(p => ({ ...p, date: e.target.value }))} style={{ padding: '9px', border: '1px solid #ddd', borderRadius: '6px', width: '100%', fontSize: '14px' }} />
+      {showBirthModal && birthAnimal && (() => {
+        const bType = birthAnimal.type;
+        const bDef = defaultTagColorFor(settings.tagColors, bType);
+        const mother = animals[bType] ? animals[bType][birthAnimal.id] : null;
+        const motherCol = mother ? findTagColor(settings.tagColors, mother.tagColor) : null;
+        const cnt = Math.max(1, Math.min(parseInt(birthForm.count, 10) || 1, 8));
+        const dead = parseInt(birthForm.deadCount, 10) || 0;
+        const reg = birthForm.registerLambs !== false;
+        const lambsEff = Array.from({ length: cnt }, (_, i) => {
+          const l = (birthForm.lambs || [])[i] || {};
+          return { gender: l.gender || 'female', tagColor: l.tagColor !== undefined ? l.tagColor : (bDef ? bDef.id : ''), tagNo: l.tagNo !== undefined && l.tagNo !== null ? String(l.tagNo) : '' };
+        });
+        const prevInfo = birthForm.date ? udhiyahInfo({ birthDate: birthForm.date, type: bType }, eidDate, settings) : null;
+        const stepBtn = { width: '40px', height: '40px', borderRadius: '50%', border: '2px solid #cfdcd5', background: 'white', fontSize: '20px', fontWeight: 'bold', cursor: 'pointer', color: T.dark, lineHeight: 1 };
+        const udhBox = (info) => info ? (
+          <div style={{ background: info.eligible ? '#e6f4ea' : '#fdf1e3', border: `1px solid ${info.eligible ? '#b7dfc3' : '#f0cfa0'}`, borderRadius: '10px', padding: '9px 12px', fontSize: '12px', lineHeight: 1.8, color: info.eligible ? '#1e7a46' : '#9a5b12' }}>
+            {info.eligible ? '✓ يضحّون' : '✗ لا يضحّون'} هذا العيد · عمرهم يوم العيد <b>{ageText(info.ageAtEid)}</b>
+            {!info.eligible && <span> · ينقصهم {info.shortDays} يوماً (الحد {info.months} {info.months === 12 ? 'شهراً' : 'أشهر'})</span>}
+          </div>
+        ) : null;
+        return (
+          <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(10,30,24,0.65)', display: 'flex', justifyContent: 'center', alignItems: 'flex-start', zIndex: 1100, padding: '12px', overflowY: 'auto' }} onClick={closeBirth}>
+            <div style={{ background: 'white', borderRadius: '16px', maxWidth: '460px', width: '100%', overflow: 'hidden', margin: 'auto' }} onClick={e => e.stopPropagation()}>
+              <div style={{ background: `linear-gradient(135deg, ${T.mid}, ${T.primary})`, padding: '16px 18px', color: 'white', display: 'flex', alignItems: 'center', gap: '12px' }}>
+                {mother && mother.tagNo && motherCol ? <EarTag color={motherCol} no={mother.tagNo} width={40} mark="♀" /> : <span style={{ fontSize: '30px' }}>🐣</span>}
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: '17px', fontWeight: 'bold' }}>{birthResult ? '✓ تم تسجيل الولادة' : 'تسجيل ولادة جديدة'}</div>
+                  <div style={{ fontSize: '12px', opacity: 0.85 }}>الأم #{birthAnimal.number} · {typeLabel(bType)}</div>
+                </div>
               </div>
-              <div>
-                <label style={{ fontSize: '13px', fontWeight: 'bold', display: 'block', marginBottom: '5px' }}>🐑 عدد المواليد *</label>
-                <input type="number" min="1" max="10" value={birthForm.count} onChange={e => setBirthForm(p => ({ ...p, count: e.target.value }))} style={{ padding: '9px', border: '1px solid #ddd', borderRadius: '6px', width: '100%', fontSize: '14px' }} />
-              </div>
-              <div>
-                <label style={{ fontSize: '13px', fontWeight: 'bold', display: 'block', marginBottom: '5px' }}>♂♀ جنس المواليد</label>
-                <select value={birthForm.gender} onChange={e => setBirthForm(p => ({ ...p, gender: e.target.value }))} style={{ padding: '9px', border: '1px solid #ddd', borderRadius: '6px', width: '100%', fontSize: '14px' }}>
-                  <option value="mixed">مختلط (ذكر وأنثى)</option>
-                  <option value="male">ذكور فقط</option>
-                  <option value="female">إناث فقط</option>
-                </select>
-              </div>
-              <div style={{ background: '#eef5f1', borderRadius: '8px', padding: '10px' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 'bold', cursor: 'pointer' }}>
-                  <input type="checkbox" checked={!!birthForm.registerLambs} onChange={e => setBirthForm(p => ({ ...p, registerLambs: e.target.checked }))} />
-                  🐑 تسجيل كل مولود كحيوان مستقل (للترقيم والأضحية)
-                </label>
-                {birthForm.registerLambs && Array.from({ length: Math.min(parseInt(birthForm.count, 10) || 0, 10) }, (_, i) => {
-                  const l = (birthForm.lambs || [])[i] || {};
-                  return (
-                    <div key={i} style={{ display: 'grid', gridTemplateColumns: 'auto 1fr 1fr', gap: '8px', alignItems: 'center', marginTop: '8px' }}>
-                      <b style={{ fontSize: '12px' }}>#{i + 1}</b>
-                      <select value={l.gender || (birthForm.gender === 'male' ? 'male' : 'female')} onChange={e => updateLamb(i, { gender: e.target.value })} style={{ padding: '7px', border: '1px solid #ddd', borderRadius: '6px' }}>
-                        <option value="female">أنثى</option>
-                        <option value="male">ذكر</option>
-                      </select>
-                      <input type="number" min="1" placeholder="رقم الوسم (اختياري)" value={l.tagNo || ''} onChange={e => updateLamb(i, { tagNo: e.target.value })} style={{ padding: '7px', border: '1px solid #ddd', borderRadius: '6px', width: '100%' }} />
+
+              {birthResult ? (
+                <div style={{ padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div style={{ textAlign: 'center', fontSize: '13px', color: T.muted }}>
+                    {birthResult.count} {birthResult.count === 1 ? 'مولود' : 'مواليد'}{birthResult.dead > 0 ? ` · ${birthResult.dead} نافق` : ''}{birthResult.reg ? ' سُجّلوا في القطيع' : ' (عدد فقط بدون تسجيل أفراد)'}
+                  </div>
+                  {birthResult.reg && (
+                    <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                      {birthResult.lambs.map((l, i) => {
+                        const c = findTagColor(settings.tagColors, l.tagColor);
+                        return (
+                          <div key={i} style={{ textAlign: 'center', width: '92px' }}>
+                            <EarTag color={c} no={l.tagNo || '؟'} width={72} ghost={!c} mark={l.gender === 'male' ? '♂' : '♀'} />
+                            <div style={{ fontSize: '12px', fontWeight: 'bold', color: T.dark, marginTop: '4px' }}>{l.gender === 'male' ? 'ذكر' : 'أنثى'}</div>
+                            <div style={{ fontSize: '11px', color: T.muted }}>{c ? c.name : 'بدون وسم'}</div>
+                            <div style={{ fontSize: '10px', color: '#9aa9a1' }}>{l.number}</div>
+                          </div>
+                        );
+                      })}
                     </div>
-                  );
-                })}
-              </div>
-              <div>
-                <label style={{ fontSize: '13px', fontWeight: 'bold', display: 'block', marginBottom: '5px' }}>📝 ملاحظات</label>
-                <input type="text" placeholder="مثال: توأم، صعوبة ولادة، مولود ضعيف..." value={birthForm.notes} onChange={e => setBirthForm(p => ({ ...p, notes: e.target.value }))} style={{ padding: '9px', border: '1px solid #ddd', borderRadius: '6px', width: '100%', fontSize: '14px' }} />
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '5px' }}>
-                <button onClick={handleSaveBirth} style={{ background: '#27ae60', color: 'white', border: 'none', padding: '11px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '14px' }}>✓ حفظ</button>
-                <button onClick={() => setShowBirthModal(false)} style={{ background: '#ddd', color: '#333', border: 'none', padding: '11px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '14px' }}>إلغاء</button>
-              </div>
+                  )}
+                  {udhBox(birthResult.info)}
+                  {birthResult.weanDate && <div style={{ fontSize: '12px', color: T.dark, background: T.soft, borderRadius: '10px', padding: '9px 12px' }}>🍼 موعد الفطام: <b>{fmtDate(pd(birthResult.weanDate))}</b></div>}
+                  <button onClick={closeBirth} style={{ ...btnStyle(), padding: '12px', fontSize: '15px' }}>تم</button>
+                </div>
+              ) : (
+                <div style={{ padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '14px', alignItems: 'end' }}>
+                    <div>
+                      <label style={{ fontSize: '12px', fontWeight: 'bold', display: 'block', marginBottom: '5px', color: T.dark }}>📅 تاريخ الولادة</label>
+                      <input type="date" value={birthForm.date} onChange={e => setBirthForm(p => ({ ...p, date: e.target.value }))} style={inputStyle} />
+                    </div>
+                    <div style={{ textAlign: 'center' }}>
+                      <label style={{ fontSize: '12px', fontWeight: 'bold', display: 'block', marginBottom: '5px', color: T.dark }}>عدد المواليد</label>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <button type="button" style={stepBtn} onClick={() => setBirthForm(p => ({ ...p, count: Math.max(1, (parseInt(p.count, 10) || 1) - 1) }))}>−</button>
+                        <b style={{ fontSize: '20px', minWidth: '22px', color: T.dark }}>{cnt}</b>
+                        <button type="button" style={stepBtn} onClick={() => setBirthForm(p => ({ ...p, count: Math.min(8, (parseInt(p.count, 10) || 1) + 1) }))}>+</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {udhBox(prevInfo)}
+
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '10px', background: T.soft, borderRadius: '10px', padding: '10px 12px', cursor: 'pointer', fontSize: '13px', fontWeight: 'bold', color: T.dark }}>
+                    <input type="checkbox" checked={reg} onChange={e => setBirthForm(p => ({ ...p, registerLambs: e.target.checked }))} style={{ width: '18px', height: '18px' }} />
+                    تسجيل كل مولود في القطيع بوسمه ورقمه
+                  </label>
+
+                  {reg && lambsEff.map((l, i) => {
+                    const reserved = lambsEff.filter((x, j) => j !== i && x.tagColor === l.tagColor && x.tagNo).map(x => x.tagNo);
+                    return (
+                      <div key={i} style={{ border: '1px solid #dbe7e0', borderRadius: '14px', padding: '12px', background: '#fbfdfc' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
+                          <b style={{ color: T.dark, fontSize: '14px' }}>مولود {i + 1}</b>
+                          <div style={{ display: 'flex', gap: '6px' }}>
+                            {[['male', '♂ ذكر'], ['female', '♀ أنثى']].map(([g, lab]) => (
+                              <button type="button" key={g} onClick={() => updateLamb(i, { gender: g })} style={{ padding: '7px 16px', borderRadius: '20px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px', border: l.gender === g ? `2px solid ${T.primary}` : '2px solid #d6e2db', background: l.gender === g ? T.primary : 'white', color: l.gender === g ? 'white' : T.muted }}>{lab}</button>
+                            ))}
+                          </div>
+                        </div>
+                        <TagPicker colors={settings.tagColors} colorId={l.tagColor} no={l.tagNo} all={allAnimalsFlat} reserved={reserved} mark={l.gender === 'male' ? '♂' : '♀'} onChange={(patch) => updateLamb(i, patch)} />
+                      </div>
+                    );
+                  })}
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                    <div>
+                      <label style={{ fontSize: '12px', fontWeight: 'bold', display: 'block', marginBottom: '5px', color: T.dark }}>🍼 الفطام بعد (يوم)</label>
+                      <input type="number" inputMode="numeric" min="0" placeholder="مثال: 60" value={birthForm.weanDays} onChange={e => setBirthForm(p => ({ ...p, weanDays: e.target.value }))} style={inputStyle} />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '12px', fontWeight: 'bold', display: 'block', marginBottom: '5px', color: T.dark }}>☠️ عدد النافق</label>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <button type="button" style={stepBtn} onClick={() => setBirthForm(p => ({ ...p, deadCount: Math.max(0, (parseInt(p.deadCount, 10) || 0) - 1) }))}>−</button>
+                        <b style={{ fontSize: '18px', minWidth: '20px', textAlign: 'center', color: dead ? T.red : T.dark }}>{dead}</b>
+                        <button type="button" style={stepBtn} onClick={() => setBirthForm(p => ({ ...p, deadCount: Math.min(8, (parseInt(p.deadCount, 10) || 0) + 1) }))}>+</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '12px', fontWeight: 'bold', display: 'block', marginBottom: '5px', color: T.dark }}>📝 ملاحظات (اختياري)</label>
+                    <input type="text" placeholder="مثال: توأم، صعوبة ولادة، مولود ضعيف..." value={birthForm.notes} onChange={e => setBirthForm(p => ({ ...p, notes: e.target.value }))} style={inputStyle} />
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px' }}>
+                    <button onClick={handleSaveBirth} style={{ ...btnStyle(T.primary), padding: '13px', fontSize: '15px' }}>✓ تأكيد وحفظ</button>
+                    <button onClick={closeBirth} style={{ ...btnStyle('#e5ebe8', '#33423b'), padding: '13px', fontSize: '14px' }}>إلغاء</button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Modal تقرير الإنتاج */}
       {showProductionReport && (
