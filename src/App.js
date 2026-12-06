@@ -1713,6 +1713,505 @@ const FeedCalcPage = ({ userId, onClose }) => {
   );
 };
 
+// ============================================================
+// ===== لوحة القطيع الذكية: الحمل، بطاقات الأوسمة، الفلاتر =====
+// ============================================================
+
+const GESTATION_DAYS = 150;      // مدة الحمل للضأن والماعز تقريباً
+const NEAR_BIRTH_DAYS = 10;      // قريبة الولادة: باقٍ 10 أيام أو أقل
+const FARM_LAT = 26.43;          // الدمام
+const FARM_LON = 50.10;
+
+const speciesShort = (t) => (t === 'sheep' ? 'ضأن' : t === 'goat' ? 'ماعز' : t);
+
+// فئة العمر التقديرية حسب الأسنان (من تاريخ الميلاد)
+const ageClassOf = (birthDate) => {
+  const p = ageParts(birthDate, todayStart());
+  if (!p || p.totalDays < 0) return '-';
+  const m = p.months;
+  if (m < 4) return 'مولود';
+  if (m < 6) return 'فطيم';
+  if (m < 12) return 'جذع';
+  if (m < 24) return 'ثني';
+  if (m < 36) return 'رباع';
+  if (m < 48) return 'سديس';
+  return 'جامع';
+};
+
+// حالة الحمل لحيوان واحد
+const pregInfo = (a) => {
+  if (!a || a.gender !== 'female' || !a.pregDate) return null;
+  const start = pd(a.pregDate);
+  if (!start) return null;
+  const t = todayStart();
+  const days = daysBetween(start, t);
+  const due = new Date(start.getTime() + GESTATION_DAYS * 86400000);
+  const left = daysBetween(t, due);
+  return { days, due, left, near: left <= NEAR_BIRTH_DAYS && left >= 0, overdue: left < 0 };
+};
+
+const stripAnimal = (a) => {
+  const { id, type, ...rest } = a;
+  return rest;
+};
+
+// بطاقة الحيوان بشكل الوسم المعلّق
+const HerdTagCard = ({ a, color, selected, selectMode, onClick }) => {
+  const pi = pregInfo(a);
+  const hex = color ? color.hex : '#cfd8d3';
+  const light = hexLight(hex);
+  let status = null;
+  if (pi) {
+    status = pi.overdue
+      ? { txt: `تجاوزت الموعد ${-pi.left} يوم`, bg: '#fdecea', fg: T.red }
+      : pi.near
+        ? { txt: `تلد خلال ${pi.left} يوم`, bg: '#fff3df', fg: '#b86b00' }
+        : { txt: `حامل منذ (${pi.days}) يوم`, bg: '#f3edfa', fg: T.purple };
+  } else if (a.fattening) {
+    status = { txt: 'تسمين', bg: '#eef5f1', fg: T.primary };
+  } else if (a.healthStatus === 'sick') {
+    status = { txt: 'مريض', bg: '#fdecea', fg: T.red };
+  }
+  return (
+    <div onClick={onClick} style={{ ...cardStyle, cursor: 'pointer', overflow: 'hidden', textAlign: 'center', position: 'relative', border: selected ? `2px solid ${T.dark}` : cardStyle.border, background: selected ? '#f4faf7' : 'white' }}>
+      <div style={{ height: '30px', background: hex, borderBottom: light ? '1px solid #d9e2dd' : 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <span style={{ width: '13px', height: '13px', borderRadius: '50%', background: '#fff', border: `3px solid ${pi && (pi.near || pi.overdue) ? T.red : '#9aa6a0'}` }} />
+      </div>
+      {selectMode && (
+        <span style={{ position: 'absolute', top: '6px', right: '6px', width: '20px', height: '20px', borderRadius: '6px', background: selected ? T.dark : 'white', border: '2px solid #9aa6a0', color: 'white', fontSize: '13px', lineHeight: '16px' }}>{selected ? '✓' : ''}</span>
+      )}
+      <div style={{ padding: '8px 6px 10px' }}>
+        <div style={{ fontSize: '26px', fontWeight: 900, color: T.dark, lineHeight: 1.1 }}>{a.tagNo || a.number || '؟'}</div>
+        <div style={{ fontSize: '12px', color: T.text, marginTop: '4px', lineHeight: 1.6 }}>
+          {a.breed ? a.breed : speciesShort(a.type)}<br />
+          {a.gender === 'male' ? '♂ ذكر' : '♀ أنثى'}<br />
+          {ageClassOf(a.birthDate)}
+        </div>
+        {status && <div style={{ marginTop: '6px', background: status.bg, color: status.fg, fontSize: '11px', fontWeight: 'bold', borderRadius: '8px', padding: '3px 4px' }}>{status.txt}</div>}
+      </div>
+    </div>
+  );
+};
+
+// شريط الطقس (Open-Meteo مجاني وبدون مفتاح)
+const useFarmWeather = () => {
+  const [w, setW] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${FARM_LAT}&longitude=${FARM_LON}&current=temperature_2m,relative_humidity_2m&daily=temperature_2m_max,temperature_2m_min&timezone=Asia%2FRiyadh&forecast_days=2`;
+    fetch(url).then(r => r.json()).then(d => {
+      if (!alive || !d || !d.daily) return;
+      setW({
+        now: d.current ? Math.round(d.current.temperature_2m) : null,
+        hum: d.current ? d.current.relative_humidity_2m : null,
+        max: Math.round(d.daily.temperature_2m_max[0]),
+        min: Math.round(d.daily.temperature_2m_min[0]),
+        tMin: d.daily.temperature_2m_min[1] != null ? Math.round(d.daily.temperature_2m_min[1]) : null
+      });
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  return w;
+};
+
+const weatherAdvice = (w) => {
+  if (!w) return null;
+  const minLow = Math.min(w.min, w.tMin == null ? w.min : w.tMin);
+  if (w.max >= 45) return { icon: '🔥', bg: '#fdecea', fg: '#a3261f', txt: 'حرارة شديدة: ظلّل الحلال وضاعف الماء البارد، وتجنب النقل والتحميل وقت الظهر.' };
+  if (w.max >= 40) return { icon: '☀️', bg: '#fff3df', fg: '#9a5b12', txt: 'جو حار: تأكد من توفر ماء كافٍ ونظيف وظل لكل الحلال.' };
+  if (minLow <= 8) return { icon: '🥶', bg: '#e8f1fb', fg: '#1f5c8f', txt: 'برد الليل شديد: أدخل المواليد والقريبات من الولادة للحظيرة وسد التيارات الهوائية.' };
+  if (minLow <= 13) return { icon: '🌙', bg: '#eef3f8', fg: '#33597a', txt: 'ليل بارد: انتبه للمواليد الصغار وتأكد أنها رضعت قبل الليل.' };
+  return { icon: '🌤️', bg: '#eef5f1', fg: T.primary, txt: 'الجو معتدل اليوم.' };
+};
+
+const SmartHerdPage = ({ animals, settings, animalTypes, alertsCount, onSaveAnimal, onBirth, onNav, onClose }) => {
+  const all = useMemo(() => flattenAnimals(animals), [animals]);
+  const active = useMemo(() => all.filter(isActiveAnimal), [all]);
+  const colors = (settings && settings.tagColors) || [];
+  const weather = useFarmWeather();
+  const advice = weatherAdvice(weather);
+
+  const [species, setSpecies] = useState('all');
+  const [cat, setCat] = useState('all');
+  const [q, setQ] = useState('');
+  const [listening, setListening] = useState(false);
+  const [openId, setOpenId] = useState(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [picked, setPicked] = useState({});
+  const [bulkDate, setBulkDate] = useState(toISO(new Date()));
+  const [showBulkAdd, setShowBulkAdd] = useState(false);
+  const [pregForm, setPregForm] = useState({ mode: 'date', date: toISO(new Date()), days: '' });
+  const [ba, setBa] = useState({ type: 'sheep', colorId: '', from: '', to: '', gender: 'female', birthDate: '', breed: '', barn: '' });
+
+  const types = useMemo(() => {
+    const s = {};
+    (animalTypes || []).forEach(t => { s[t] = true; });
+    active.forEach(a => { s[a.type] = true; });
+    return Object.keys(s);
+  }, [animalTypes, active]);
+
+  // ===== المؤشرات =====
+  const stats = useMemo(() => {
+    const t = todayStart();
+    const yearStart = new Date(t.getFullYear(), 0, 1);
+    const males = active.filter(a => a.gender === 'male').length;
+    const females = active.length - males;
+    const preg = active.filter(a => pregInfo(a));
+    const near = preg.filter(a => { const p = pregInfo(a); return p.near || p.overdue; });
+    const adultFemales = active.filter(a => a.gender === 'female' && (ageParts(a.birthDate, t) || { months: 0 }).months >= 8);
+    let born = 0;
+    let bornDead = 0;
+    all.forEach(a => Object.values(a.births || {}).forEach(b => {
+      const bd = pd(b.date);
+      if (bd && bd >= yearStart) { born += parseInt(b.count, 10) || 0; bornDead += parseInt(b.deadCount, 10) || 0; }
+    }));
+    const deadYear = all.filter(a => a.status === 'dead' && pd(a.deathDate) && pd(a.deathDate) >= yearStart).length;
+    const pct = (x, y) => (y > 0 ? Math.round((x / y) * 1000) / 10 : 0);
+    return {
+      total: active.length, males, females,
+      malePct: pct(males, active.length), femalePct: pct(females, active.length),
+      preg: preg.length, near: near.length, adultFemales: adultFemales.length,
+      pregPct: pct(preg.length, adultFemales.length),
+      born, bornDead, bornDeadPct: pct(bornDead, born),
+      deadYear, mortPct: pct(deadYear, active.length + deadYear),
+      sick: active.filter(a => a.healthStatus === 'sick').length,
+      untagged: active.filter(a => !a.tagNo).length
+    };
+  }, [active, all]);
+
+  // ===== أمور تحتاج انتباهك اليوم =====
+  const attention = useMemo(() => {
+    const out = [];
+    const nearList = active.filter(a => { const p = pregInfo(a); return p && p.near; }).sort((x, y) => pregInfo(x).left - pregInfo(y).left);
+    const overList = active.filter(a => { const p = pregInfo(a); return p && p.overdue; });
+    if (overList.length) out.push({ icon: '⚠️', color: T.red, txt: `${overList.length} تجاوزت موعد الولادة المتوقع: ${overList.slice(0, 6).map(a => a.tagNo || a.number).join('، ')}`, go: 'near' });
+    if (nearList.length) out.push({ icon: '🤰', color: '#b86b00', txt: `${nearList.length} قريبة من الولادة: ${nearList.slice(0, 6).map(a => `${a.tagNo || a.number} (${pregInfo(a).left} يوم)`).join('، ')}`, go: 'near' });
+    if (stats.sick) out.push({ icon: '🩺', color: T.red, txt: `${stats.sick} حيوان مسجل مريض`, go: 'sick' });
+    if (stats.untagged) out.push({ icon: '🏷️', color: T.amber, txt: `${stats.untagged} حيوان بدون رقم وسم`, go: 'untagged' });
+    if (advice && (weather.max >= 40 || Math.min(weather.min, weather.tMin == null ? 99 : weather.tMin) <= 13)) out.push({ icon: advice.icon, color: advice.fg, txt: advice.txt });
+    if (alertsCount) out.push({ icon: '🚨', color: T.blue, txt: `${alertsCount} تنبيه في مركز التنبيهات`, nav: 'alerts' });
+    return out;
+  }, [active, stats, advice, weather, alertsCount]);
+
+  const CATS = [
+    { key: 'all', icon: '🐑', label: 'الكل' },
+    { key: 'male', icon: '♂', label: 'ذكور' },
+    { key: 'female', icon: '♀', label: 'إناث' },
+    { key: 'preg', icon: '🤰', label: 'حوامل' },
+    { key: 'near', icon: '⏳', label: 'قريبة الولادة' },
+    { key: 'open', icon: '⭕', label: 'غير حامل' },
+    { key: 'young', icon: '🍼', label: 'مواليد' },
+    { key: 'fat', icon: '🌾', label: 'تسمين' },
+    { key: 'sick', icon: '🩺', label: 'مرضى' },
+    { key: 'untagged', icon: '🏷️', label: 'بدون وسم' }
+  ];
+
+  const matchCat = useCallback((a, k) => {
+    const p = pregInfo(a);
+    const months = (ageParts(a.birthDate, todayStart()) || { months: 0 }).months;
+    switch (k) {
+      case 'male': return a.gender === 'male';
+      case 'female': return a.gender !== 'male';
+      case 'preg': return !!p;
+      case 'near': return !!p && (p.near || p.overdue);
+      case 'open': return a.gender !== 'male' && !p && months >= 8;
+      case 'young': return months < 4;
+      case 'fat': return !!a.fattening;
+      case 'sick': return a.healthStatus === 'sick';
+      case 'untagged': return !a.tagNo;
+      default: return true;
+    }
+  }, []);
+
+  const bySpecies = useMemo(() => active.filter(a => species === 'all' || a.type === species), [active, species]);
+
+  const list = useMemo(() => {
+    const qq = q.trim();
+    return bySpecies
+      .filter(a => matchCat(a, cat))
+      .filter(a => !qq || String(a.tagNo || '') === qq || String(a.number || '').indexOf(qq) !== -1)
+      .sort((x, y) => {
+        if (cat === 'near' || cat === 'preg') return pregInfo(x).left - pregInfo(y).left;
+        return (parseInt(x.tagNo || x.number, 10) || 99999) - (parseInt(y.tagNo || y.number, 10) || 99999);
+      });
+  }, [bySpecies, cat, q, matchCat]);
+
+  const catCount = (k) => bySpecies.filter(a => matchCat(a, k)).length;
+
+  // ===== البحث الصوتي =====
+  const SR = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
+  const startVoice = () => {
+    if (!SR) { alert('المتصفح لا يدعم البحث الصوتي. جرب Chrome.'); return; }
+    const r = new SR();
+    r.lang = 'ar-SA';
+    r.interimResults = false;
+    r.onresult = (e) => {
+      const said = (e.results[0][0].transcript || '');
+      const digits = said.replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[^0-9]/g, '');
+      setQ(digits || said.trim());
+    };
+    r.onend = () => setListening(false);
+    r.onerror = () => setListening(false);
+    setListening(true);
+    r.start();
+  };
+
+  // ===== حفظ =====
+  const save = (a, patch) => onSaveAnimal(a.type, a.id, { ...stripAnimal(a), ...patch });
+  const openAnimal = openId ? active.find(a => `${a.type}/${a.id}` === openId) : null;
+
+  const savePreg = () => {
+    if (!openAnimal) return;
+    let start = null;
+    if (pregForm.mode === 'date') start = pd(pregForm.date);
+    else {
+      const d = parseInt(pregForm.days, 10);
+      if (d > 0 && d < GESTATION_DAYS + 30) start = new Date(todayStart().getTime() - d * 86400000);
+    }
+    if (!start) { alert('أدخل تاريخ التلقيح أو عدد أيام الحمل'); return; }
+    save(openAnimal, { pregDate: toISO(start) });
+  };
+
+  const pickedList = active.filter(a => picked[`${a.type}/${a.id}`]);
+  const togglePick = (a) => setPicked(p => ({ ...p, [`${a.type}/${a.id}`]: !p[`${a.type}/${a.id}`] }));
+  const bulkApply = (patchFn, label) => {
+    if (!pickedList.length) { alert('اختر حيوانات أولاً'); return; }
+    if (!window.confirm(`${label} لعدد ${pickedList.length} حيوان؟`)) return;
+    pickedList.forEach(a => { const patch = patchFn(a); if (patch) save(a, patch); });
+    setPicked({});
+    setSelectMode(false);
+  };
+
+  // ===== الإضافة الجماعية بالتسلسل =====
+  const baColors = colors.filter(c => !c.species || c.species === ba.type);
+  const baColor = findTagColor(colors, ba.colorId) || baColors[0] || null;
+  const baPlan = useMemo(() => {
+    const f = parseInt(ba.from, 10);
+    const t = parseInt(ba.to, 10);
+    if (!f || !t || t < f || t - f > 300) return null;
+    const taken = baColor ? (takenTagMap(all)[baColor.id] || {}) : {};
+    const nums = {};
+    active.filter(a => a.type === ba.type).forEach(a => { nums[String(a.number)] = true; });
+    const add = [];
+    const skip = [];
+    for (let n = f; n <= t; n++) {
+      if (taken[String(n)] || nums[String(n)]) skip.push(n); else add.push(n);
+    }
+    return { add, skip };
+  }, [ba, baColor, all, active]);
+
+  const runBulkAdd = () => {
+    if (!baPlan || !baPlan.add.length) { alert('لا توجد أرقام جديدة للإضافة'); return; }
+    if (!window.confirm(`سيتم إضافة ${baPlan.add.length} رأس (${speciesShort(ba.type)}) من ${baPlan.add[0]} إلى ${baPlan.add[baPlan.add.length - 1]}${baPlan.skip.length ? `، وتخطي ${baPlan.skip.length} رقم مستخدم` : ''}. متابعة؟`)) return;
+    const stamp = Date.now();
+    baPlan.add.forEach(n => {
+      onSaveAnimal(ba.type, `${ba.type}-${stamp}-${n}`, {
+        ...EMPTY_FORM, number: String(n), gender: ba.gender, birthDate: ba.birthDate || '',
+        tagColor: baColor ? baColor.id : '', tagNo: baColor ? String(n) : '', breed: ba.breed, barn: ba.barn
+      });
+    });
+    setShowBulkAdd(false);
+    setBa(p => ({ ...p, from: '', to: '' }));
+    alert(`✓ تمت إضافة ${baPlan.add.length} رأس`);
+  };
+
+  const chip = (on) => ({ flexShrink: 0, padding: '8px 14px', borderRadius: '20px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px', border: on ? `2px solid ${T.primary}` : '2px solid #dbe7e0', background: on ? T.primary : 'white', color: on ? 'white' : T.text });
+  const lbl = { fontSize: '12px', fontWeight: 'bold', display: 'block', marginBottom: '4px', color: T.dark };
+
+  return (
+    <PageShell title="لوحة القطيع الذكية" icon="🐑" subtitle="الحمل والولادات · بطاقات الأوسمة · فلاتر سريعة · طقس المزرعة" onClose={onClose}>
+      {advice && (
+        <div style={{ ...cardStyle, background: advice.bg, border: 'none', padding: '12px 14px', display: 'flex', gap: '12px', alignItems: 'center', marginBottom: '12px' }}>
+          <span style={{ fontSize: '30px' }}>{advice.icon}</span>
+          <div style={{ flex: 1, color: advice.fg, fontSize: '13px', fontWeight: 'bold', lineHeight: 1.6 }}>
+            {advice.txt}
+            <div style={{ fontWeight: 'normal', fontSize: '12px', opacity: 0.85 }}>الآن {weather.now}° · العظمى {weather.max}° · الصغرى {weather.min}°{weather.hum != null ? ` · الرطوبة ${weather.hum}%` : ''}</div>
+          </div>
+        </div>
+      )}
+
+      {/* المؤشرات */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '10px' }}>
+        <Stat label="إجمالي الحلال" value={stats.total} sub={types.map(t => `${speciesShort(t)} ${active.filter(a => a.type === t).length}`).join(' · ')} onClick={() => setCat('all')} />
+        <Stat label="الذكور / الإناث" value={`${stats.males} / ${stats.females}`} color={T.blue} sub={`${stats.malePct}% ذكور · ${stats.femalePct}% إناث`} />
+        <Stat label="الحوامل" value={stats.preg} color={T.purple} sub={`${stats.pregPct}% من الإناث البالغة`} onClick={() => setCat('preg')} />
+        <Stat label="قريبة الولادة" value={stats.near} color="#b86b00" sub={`خلال ${NEAR_BIRTH_DAYS} أيام أو متأخرة`} onClick={() => setCat('near')} />
+        <Stat label="مواليد هذه السنة" value={stats.born} color={T.primary} sub={`نافق عند الولادة ${stats.bornDead} (${stats.bornDeadPct}%)`} />
+        <Stat label="نسبة النفوق السنوية" value={`${stats.mortPct}%`} color={T.red} sub={`${stats.deadYear} رأس هذه السنة`} />
+      </div>
+
+      {/* أمور تحتاج انتباهك */}
+      <SectionTitle>🧠 أمور تحتاج انتباهك اليوم ({attention.length})</SectionTitle>
+      {attention.length === 0 ? <Empty text="✓ لا يوجد ما يحتاج انتباهك اليوم" /> : (
+        <div style={{ ...cardStyle, padding: '6px 12px' }}>
+          {attention.map((x, i) => (
+            <div key={i} onClick={() => { if (x.go) setCat(x.go); if (x.nav) onNav(x.nav); }} style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', padding: '9px 0', borderBottom: i < attention.length - 1 ? '1px solid #eef2f0' : 'none', cursor: x.go || x.nav ? 'pointer' : 'default' }}>
+              <span style={{ fontSize: '18px' }}>{x.icon}</span>
+              <span style={{ fontSize: '13px', color: x.color, fontWeight: 'bold', lineHeight: 1.6 }}>{x.txt}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* أدوات */}
+      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '16px' }}>
+        <button onClick={() => setShowBulkAdd(true)} style={btnStyle(T.primary)}>➕ إضافة جماعية بالتسلسل</button>
+        <button onClick={() => { setSelectMode(s => !s); setPicked({}); }} style={btnStyle(selectMode ? T.dark : '#e7efeb', selectMode ? 'white' : T.dark)}>{selectMode ? '✕ إنهاء التحديد' : '☑️ تحديد متعدد'}</button>
+      </div>
+
+      {selectMode && (
+        <div style={{ ...cardStyle, padding: '12px', marginTop: '10px', background: '#f7fbf9' }}>
+          <div style={{ fontSize: '13px', fontWeight: 'bold', color: T.dark, marginBottom: '8px' }}>المحدد: {pickedList.length} · <span onClick={() => { const p = {}; list.forEach(a => { p[`${a.type}/${a.id}`] = true; }); setPicked(p); }} style={{ color: T.blue, cursor: 'pointer' }}>تحديد كل المعروض ({list.length})</span></div>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <input type="date" value={bulkDate} onChange={e => setBulkDate(e.target.value)} style={{ ...inputStyle, width: 'auto' }} />
+            <button onClick={() => bulkApply(a => (a.gender === 'male' ? null : { pregDate: bulkDate }), `تسجيل تلقيح بتاريخ ${fmtDate(bulkDate)} (للإناث فقط)`)} style={btnStyle(T.purple)}>🤰 تسجيل تلقيح</button>
+            <button onClick={() => bulkApply(() => ({ pregDate: '' }), 'إلغاء الحمل')} style={btnStyle('#8a9a92')}>إلغاء الحمل</button>
+            <button onClick={() => bulkApply(() => ({ fattening: true }), 'تحويل للتسمين')} style={btnStyle(T.amber)}>🌾 تسمين</button>
+            <button onClick={() => bulkApply(() => ({ fattening: false }), 'إلغاء التسمين')} style={btnStyle('#8a9a92')}>إلغاء التسمين</button>
+          </div>
+        </div>
+      )}
+
+      {/* الفلاتر */}
+      <SectionTitle>📋 القطيع ({list.length})</SectionTitle>
+      <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: '6px' }}>
+        <button onClick={() => setSpecies('all')} style={chip(species === 'all')}>الكل</button>
+        {types.map(t => <button key={t} onClick={() => setSpecies(t)} style={chip(species === t)}>{typeLabel(t)}</button>)}
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: '8px', margin: '8px 0 12px' }}>
+        {CATS.map(c => (
+          <div key={c.key} onClick={() => setCat(c.key)} style={{ ...cardStyle, padding: '10px 4px', textAlign: 'center', cursor: 'pointer', border: cat === c.key ? `2px solid ${T.primary}` : cardStyle.border, background: cat === c.key ? T.soft : 'white' }}>
+            <div style={{ fontSize: '20px' }}>{c.icon}</div>
+            <div style={{ fontSize: '12px', fontWeight: 'bold', color: T.dark }}>{c.label}</div>
+            <div style={{ fontSize: '11px', color: T.muted }}>{catCount(c.key)}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>
+        <input value={q} onChange={e => setQ(e.target.value)} inputMode="numeric" placeholder="ابحث برقم الوسم أو الرقم..." style={{ ...inputStyle, flex: 1 }} />
+        <button onClick={startVoice} title="بحث بالصوت" style={{ ...btnStyle(listening ? T.red : T.dark), padding: '9px 14px', fontSize: '16px' }}>{listening ? '⏺' : '🎤'}</button>
+      </div>
+
+      {list.length === 0 ? <Empty text="لا توجد حيوانات في هذا الفلتر" /> : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))', gap: '10px' }}>
+          {list.map(a => (
+            <HerdTagCard key={`${a.type}/${a.id}`} a={a} color={findTagColor(colors, a.tagColor) || defaultTagColorFor(colors, a.type)} selectMode={selectMode} selected={!!picked[`${a.type}/${a.id}`]}
+              onClick={() => { if (selectMode) togglePick(a); else { setOpenId(`${a.type}/${a.id}`); setPregForm({ mode: 'date', date: toISO(new Date()), days: '' }); } }} />
+          ))}
+        </div>
+      )}
+
+      {/* تفاصيل حيوان */}
+      {openAnimal && (() => {
+        const a = openAnimal;
+        const pi = pregInfo(a);
+        const col = findTagColor(colors, a.tagColor) || defaultTagColorFor(colors, a.type);
+        const age = ageParts(a.birthDate, todayStart());
+        const births = Object.values(a.births || {}).sort((x, y) => String(y.date).localeCompare(String(x.date)));
+        return (
+          <div onClick={() => setOpenId(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(10,30,24,0.6)', zIndex: 1300, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+            <div onClick={e => e.stopPropagation()} style={{ background: 'white', width: '100%', maxWidth: '520px', maxHeight: '88vh', overflowY: 'auto', borderRadius: '18px 18px 0 0', padding: '16px', direction: 'rtl' }}>
+              <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                <EarTag color={col} no={a.tagNo || a.number} width={60} mark={a.gender === 'male' ? '♂' : '♀'} ghost={!col} />
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: '18px', fontWeight: 900, color: T.dark }}>رقم {a.number}{a.breed ? ` · ${a.breed}` : ''}</div>
+                  <div style={{ fontSize: '13px', color: T.muted, lineHeight: 1.7 }}>
+                    {typeLabel(a.type)} · {a.gender === 'male' ? 'ذكر' : 'أنثى'} · {ageClassOf(a.birthDate)}<br />
+                    العمر: {a.birthDate ? ageText(age) : 'غير مسجل'}{a.motherNumber ? ` · الأم ${a.motherNumber}` : ''}{a.barn ? ` · ${a.barn}` : ''}
+                  </div>
+                </div>
+                <button onClick={() => setOpenId(null)} style={{ ...btnStyle('#eef2f0', T.dark), padding: '6px 12px' }}>✕</button>
+              </div>
+
+              {a.gender !== 'male' && (
+                <div style={{ marginTop: '14px', background: '#f7f3fb', borderRadius: '12px', padding: '12px' }}>
+                  <div style={{ fontWeight: 'bold', color: T.purple, marginBottom: '8px' }}>🤰 الحمل</div>
+                  {pi ? (
+                    <div style={{ fontSize: '13px', lineHeight: 1.9, color: T.text }}>
+                      حامل منذ <b>{pi.days}</b> يوم (من {fmtDate(a.pregDate)})<br />
+                      الولادة المتوقعة: <b>{fmtDate(pi.due)}</b> {pi.overdue ? <b style={{ color: T.red }}>· متأخرة {-pi.left} يوم</b> : <span>· باقي <b>{pi.left}</b> يوم</span>}
+                      <Bar value={Math.min(pi.days, GESTATION_DAYS)} max={GESTATION_DAYS} color={pi.overdue ? T.red : pi.near ? T.amber : T.purple} />
+                      <div style={{ display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap' }}>
+                        <button onClick={() => { setOpenId(null); onBirth(a); }} style={btnStyle(T.primary)}>🐣 ولدت: سجل الولادة</button>
+                        <button onClick={() => { if (window.confirm('إلغاء الحمل (إجهاض أو تشخيص خاطئ)؟')) save(a, { pregDate: '' }); }} style={btnStyle('#8a9a92')}>إلغاء الحمل</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
+                        <button onClick={() => setPregForm(p => ({ ...p, mode: 'date' }))} style={chip(pregForm.mode === 'date')}>تاريخ التلقيح</button>
+                        <button onClick={() => setPregForm(p => ({ ...p, mode: 'days' }))} style={chip(pregForm.mode === 'days')}>حامل منذ (أيام)</button>
+                      </div>
+                      {pregForm.mode === 'date'
+                        ? <input type="date" value={pregForm.date} onChange={e => setPregForm(p => ({ ...p, date: e.target.value }))} style={inputStyle} />
+                        : <input type="number" inputMode="numeric" placeholder="مثال: 60 (حسب السونار)" value={pregForm.days} onChange={e => setPregForm(p => ({ ...p, days: e.target.value }))} style={inputStyle} />}
+                      <button onClick={savePreg} style={{ ...btnStyle(T.purple), marginTop: '8px', width: '100%' }}>تسجيل الحمل</button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: '8px', marginTop: '12px', flexWrap: 'wrap' }}>
+                <button onClick={() => save(a, { fattening: !a.fattening })} style={btnStyle(a.fattening ? '#8a9a92' : T.amber)}>{a.fattening ? 'إلغاء التسمين' : '🌾 تحويل للتسمين'}</button>
+                <button onClick={() => save(a, { healthStatus: a.healthStatus === 'sick' ? 'healthy' : 'sick' })} style={btnStyle(a.healthStatus === 'sick' ? T.primary : T.red)}>{a.healthStatus === 'sick' ? '✓ تعافى' : '🩺 مريض'}</button>
+              </div>
+
+              {a.gender !== 'male' && (
+                <div style={{ marginTop: '14px' }}>
+                  <div style={{ fontWeight: 'bold', color: T.dark, marginBottom: '6px' }}>سجل الولادات ({births.length}) · إجمالي المواليد {a.offspringCount || 0}</div>
+                  {births.length === 0 ? <div style={{ fontSize: '12px', color: T.muted }}>لا توجد ولادات مسجلة</div> : births.slice(0, 8).map((b, i) => (
+                    <div key={i} style={{ fontSize: '12px', padding: '6px 0', borderBottom: '1px solid #eef2f0', color: T.text }}>
+                      {fmtDate(b.date)} · {b.count} {parseInt(b.count, 10) > 1 ? '(توأم)' : ''}{parseInt(b.deadCount, 10) > 0 ? ` · نافق ${b.deadCount}` : ''}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* نافذة الإضافة الجماعية */}
+      {showBulkAdd && (
+        <div onClick={() => setShowBulkAdd(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(10,30,24,0.6)', zIndex: 1300, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '12px', overflowY: 'auto' }}>
+          <div onClick={e => e.stopPropagation()} style={{ background: 'white', width: '100%', maxWidth: '460px', borderRadius: '16px', padding: '16px', direction: 'rtl', margin: 'auto' }}>
+            <div style={{ fontSize: '17px', fontWeight: 900, color: T.dark, marginBottom: '12px' }}>➕ إضافة جماعية بالتسلسل</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+              <div><label style={lbl}>النوع</label>
+                <select value={ba.type} onChange={e => setBa(p => ({ ...p, type: e.target.value, colorId: '' }))} style={inputStyle}>
+                  {types.map(t => <option key={t} value={t}>{typeLabel(t)}</option>)}
+                </select></div>
+              <div><label style={lbl}>لون الوسم</label>
+                <select value={baColor ? baColor.id : ''} onChange={e => setBa(p => ({ ...p, colorId: e.target.value }))} style={inputStyle}>
+                  {baColors.length === 0 && <option value="">بدون</option>}
+                  {baColors.map(c => <option key={c.id} value={c.id}>{c.name} ({c.from}-{c.to})</option>)}
+                </select></div>
+              <div><label style={lbl}>من رقم</label><input type="number" inputMode="numeric" value={ba.from} onChange={e => setBa(p => ({ ...p, from: e.target.value }))} style={inputStyle} /></div>
+              <div><label style={lbl}>إلى رقم</label><input type="number" inputMode="numeric" value={ba.to} onChange={e => setBa(p => ({ ...p, to: e.target.value }))} style={inputStyle} /></div>
+              <div><label style={lbl}>الجنس</label>
+                <select value={ba.gender} onChange={e => setBa(p => ({ ...p, gender: e.target.value }))} style={inputStyle}>
+                  <option value="female">أنثى</option><option value="male">ذكر</option>
+                </select></div>
+              <div><label style={lbl}>تاريخ الميلاد (تقريبي)</label><input type="date" value={ba.birthDate} onChange={e => setBa(p => ({ ...p, birthDate: e.target.value }))} style={inputStyle} /></div>
+              <div><label style={lbl}>السلالة (اختياري)</label><input value={ba.breed} placeholder="نعيمي، نجدي، عارضي..." onChange={e => setBa(p => ({ ...p, breed: e.target.value }))} style={inputStyle} /></div>
+              <div><label style={lbl}>الحظيرة (اختياري)</label><input value={ba.barn} onChange={e => setBa(p => ({ ...p, barn: e.target.value }))} style={inputStyle} /></div>
+            </div>
+            {baPlan && (
+              <div style={{ marginTop: '12px', background: T.soft, borderRadius: '10px', padding: '10px', fontSize: '13px', lineHeight: 1.7 }}>
+                سيُضاف <b>{baPlan.add.length}</b> رأس{baPlan.skip.length ? <span> · يُتخطى <b>{baPlan.skip.length}</b> رقم مستخدم ({baPlan.skip.slice(0, 10).join('، ')}{baPlan.skip.length > 10 ? '...' : ''})</span> : ''}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: '8px', marginTop: '14px' }}>
+              <button onClick={runBulkAdd} style={{ ...btnStyle(T.primary), flex: 1 }}>إضافة</button>
+              <button onClick={() => setShowBulkAdd(false)} style={{ ...btnStyle('#e7efeb', T.dark), flex: 1 }}>إلغاء</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </PageShell>
+  );
+};
+
 const App = () => {
   const isMobile = useIsMobile();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -2387,6 +2886,7 @@ const App = () => {
     const updatedAnimal = {
       ...animal,
       births: { ...births, [birthId]: { ...birthData, count: cnt, gender: groupGender, deadCount: dead } },
+      pregDate: '', lastBirthDate: birthForm.date,
       offspringCount: (parseInt(animal.offspringCount, 10) || 0) + cnt
     };
     saveAnimalToFirebase(user.id, birthAnimal.type, birthAnimal.id, updatedAnimal);
@@ -3607,6 +4107,13 @@ const App = () => {
       alerts.push({ id: 'eid-soon', system: '🕌 عيد الأضحى', item: eidDays === 0 ? 'اليوم' : `بعد ${eidDays} يوم`, msg: `${okN} رأس يضحي يوم العيد، و ${noN} رأس لا يبلغ العمر المطلوب`, urgency: eidDays <= 14 ? 'high' : 'medium', action: () => { setShowAlertsCenter(false); setActivePage('udhiyah'); } });
     }
 
+    // 🤰 الحوامل القريبة من الولادة والمتأخرة
+    flattenAnimals(animals).filter(isActiveAnimal).forEach(a => {
+      const pi = pregInfo(a);
+      if (!pi || (!pi.near && !pi.overdue)) return;
+      alerts.push({ id: `preg-${a.type}-${a.id}`, system: '🤰 الولادات', item: `${speciesShort(a.type)} رقم ${a.tagNo || a.number}`, msg: pi.overdue ? `تجاوزت موعد الولادة المتوقع بـ ${-pi.left} يوم` : pi.left === 0 ? 'موعد ولادتها المتوقع اليوم' : `ولادة متوقعة خلال ${pi.left} يوم (${fmtDate(pi.due)})`, urgency: pi.overdue || pi.left <= 2 ? 'high' : 'medium', action: () => { setShowAlertsCenter(false); setActivePage('smartherd'); } });
+    });
+
     // ترتيب: critical أولاً ثم high ثم medium
     const order = { critical: 0, high: 1, medium: 2 };
     return alerts.sort((a, b) => order[a.urgency] - order[b.urgency]);
@@ -4095,6 +4602,7 @@ const App = () => {
       { key: 'tasks', icon: '📅', label: 'المهام والتذكيرات', active: activePage === 'tasks' }
     ] },
     { title: 'القطيع والتقارير', items: [
+      { key: 'smartherd', icon: '🤰', label: 'لوحة القطيع الذكية', active: activePage === 'smartherd' },
       { key: 'tags', icon: '🏷️', label: 'سجل الأوسمة', active: activePage === 'tags' },
       { key: 'udhiyah', icon: '🕌', label: 'تقرير الأضاحي', active: activePage === 'udhiyah' },
       { key: 'reports', icon: '📑', label: 'مركز التقارير', active: activePage === 'reports' },
@@ -9186,6 +9694,7 @@ const App = () => {
       )}
 
       {/* ===== صفحات v2 ===== */}
+      {activePage === 'smartherd' && <SmartHerdPage animals={animals} settings={settings} animalTypes={animalTypes} alertsCount={allAlerts.length} onSaveAnimal={(type, id, data) => saveAnimalToFirebase(user.id, type, id, data)} onBirth={(a) => { setActivePage(''); setBirthForm(freshBirthForm()); setBirthResult(null); setBirthAnimal({ id: a.id, type: a.type, number: a.number }); setShowBirthModal(true); }} onNav={handleNav} onClose={() => setActivePage('')} />}
       {activePage === 'tags' && <TagRegistryPage animals={animals} settings={settings} saveSettings={saveFarmSettings} onSaveAnimal={(type, id, data) => saveAnimalToFirebase(user.id, type, id, data)} onClose={() => setActivePage('')} />}
       {activePage === 'udhiyah' && <UdhiyahPage animals={animals} settings={settings} saveSettings={saveFarmSettings} onClose={() => setActivePage('')} />}
       {activePage === 'reports' && <ReportsHub animals={animals} settings={settings} finance={{ feedPurchases, vetPurchases, foodRecords, workers }} onOpen={handleNav} onClose={() => setActivePage('')} />}
